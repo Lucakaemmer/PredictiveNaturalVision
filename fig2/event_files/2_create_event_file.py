@@ -2,7 +2,6 @@ import os
 import numpy as np
 import pandas as pd
 import mne
-from difflib import SequenceMatcher
 from pathlib import Path
 
 AVS_ROOT    = os.environ.get("PNV_AVS_ROOT", "data/avs")         # AVS dataset: MEG, fixation crops, FreeSurfer
@@ -51,91 +50,27 @@ for sub in range(1, 6):
         print("")
 
         events, event_id = mne.events_from_annotations(raw)
-        fix_events  = events[events[:, 2] == event_id['fixation']]
-        samples_abs = fix_events[:, 0]
-        samples_rel = samples_abs - raw.first_samp
-
         scene_events  = events[events[:, 2] == event_id['scene']]
         samples_abs_sc = scene_events[:, 0]
         samples_rel_sc = samples_abs_sc - raw.first_samp
 
         # session-specific rows
-        session_dims_df = dims_df[dims_df['session'] == idx+1].copy()
+        session_dims_df = dims_df[dims_df['session'] == idx+1].copy().reset_index(drop=True)
 
-        fixation_samples = []
-        matched_scenes   = [] 
-        scenes      = session_dims_df['sceneID'].unique()
-        n_scenes    = len(scenes)
-        n_offsets   = len(samples_rel_sc)
-        max_off_try = 10
-        max_scn_try = 10
-        threshold   = 0.5
-        tol         = 5  # tolerance in samples
+        # the i-th scene annotation of the recording is the i-th trial of the scene metadata
+        scene_meta = pd.read_csv(
+            f"{AVS_ROOT}/population_codes/as0{sub}/sensor/erf/filter_0.2_200/ica/as0{sub}{sess}_et_epochs_metadata_scene.csv",
+            sep=";"
+        )
+        assert len(scene_meta) == len(samples_rel_sc)
+        scene_ids = scene_meta['sceneID'].str.strip('[]').str.split(',').str[0].astype(float)
+        scene_onset = pd.Series(samples_rel_sc, index=scene_ids.values)
 
-        def try_match(scene, off_idx):
-            times = session_dims_df[
-                session_dims_df['sceneID'] == scene
-            ]['time_in_trial'].values
-            samp = np.round(times * raw.info['sfreq'] + samples_rel_sc[off_idx]).astype(int)
-            mask = np.any(np.abs(samp[:, None] - samples_rel[None, :]) <= tol, axis=1)
-            frac = mask.sum() / len(samp)
-            return frac >= threshold, samp, frac
-
-        scene_idx  = 0
-        offset_idx = 0
-
-        while scene_idx < n_scenes and offset_idx < n_offsets:
-            scene   = scenes[scene_idx]
-            matched = False
-
-            # 1) try several offsets
-            for off_try in range(offset_idx, min(offset_idx + max_off_try, n_offsets)):
-                ok, samp, frac = try_match(scene, off_try)
-                if ok:
-                    fixation_samples.append(samp)
-                    matched_scenes.append(scene) 
-                    offset_idx = off_try + 1
-                    scene_idx += 1
-                    matched = True
-                    break
-
-            if matched:
-                continue
-
-            # 2) try several scenes on the same offset
-            for scn_try in range(scene_idx, min(scene_idx + max_scn_try, n_scenes)):
-                ok, samp, frac = try_match(scenes[scn_try], offset_idx)
-                if ok:
-                    fixation_samples.append(samp)
-                    matched_scenes.append(scenes[scn_try])
-                    scene_idx  = scn_try + 1
-                    offset_idx += 1
-                    matched = True
-                    break
-
-            if matched:
-                continue
-
-            # 3) give up
-            print(f"[Give‐up] scene={scene}, offset={offset_idx} → no match in ±{max_off_try}/{max_scn_try}")
-            scene_idx  += 1
-            offset_idx += 1
-
-        fixation_samples = np.concatenate(fixation_samples)
-
-        # sanity check
-        mask_a = np.any(np.abs(samples_rel[:,None] - fixation_samples[None,:]) <= 5, axis=1)
-        common_a = samples_rel[mask_a]
-        common_fract = len(common_a) / len(np.asarray(samples_rel))
-        if common_fract < 0.5:
-            raise RuntimeError(f"Only {common_fract*100:.1f}% of data matches")
-        else:
-            print(f"✅ {common_fract*100:.1f}% of data matches")
-
-        session_dims_df = session_dims_df.loc[
-            session_dims_df['sceneID'].isin(matched_scenes)
-        ].reset_index(drop=True)
-        session_dims_df['latency'] = fixation_samples
+        # fixation onset = onset of its scene + time of the fixation within the trial
+        session_dims_df['latency'] = np.round(
+            session_dims_df['time_in_trial'].values * raw.info['sfreq']
+            + session_dims_df['sceneID'].map(scene_onset).values
+        ).astype(int)
 
         # drop helper columns (do not touch extra_col, even if name overlaps)
         cols_to_drop = ['trial', 'sceneID', 'session', 'filenames', 'time_in_trial']

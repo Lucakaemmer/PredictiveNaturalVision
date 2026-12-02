@@ -1,0 +1,19 @@
+# figure composites kept locally
+fig*/fig*.png
+
+# data and generated output
+*.png
+*.pdf
+*.csv
+*.npy
+*.npz
+*.h5
+*.stc
+*.fif
+data/
+logs/
+
+# caches
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
